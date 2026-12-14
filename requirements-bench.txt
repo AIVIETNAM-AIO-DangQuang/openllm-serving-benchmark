@@ -1,0 +1,5 @@
+# Pinned dependencies for Benchmark Runner & Comparison CLI (Python 3.11)
+locust==2.32.6
+PyYAML==6.0.2
+httpx==0.28.1
+pydantic==2.10.4
