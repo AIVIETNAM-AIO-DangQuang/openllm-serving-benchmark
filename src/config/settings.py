@@ -19,7 +19,7 @@ def _empty_str_to_none(value: object) -> object:
 
 
 class ServingConfigSnapshot(BaseModel):
-    """Cấu hình phục vụ không nhạy cảm được hiển thị thông qua GET /model và siêu dữ liệu kiểm chuẩn (benchmark metadata)."""
+    """Cấu hình phục vụ không nhạy cảm cho GET /model và siêu dữ liệu benchmark."""
 
     model_config = ConfigDict(frozen=True)
 
