@@ -1,0 +1,38 @@
+# Version control & local environments
+.git/
+.gitignore
+.venv/
+venv/
+env/
+.env
+.env.*
+
+# Python bytecode & tool caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Non-runtime repository directories
+tests/
+docs/
+specs/
+benchmarks/
+scripts/
+deploy/
+.agents/
+.specify/
+
+# Docker & editor artifacts
+Dockerfile*
+docker-compose*.yml
+.dockerignore
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

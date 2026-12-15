@@ -1,0 +1,117 @@
+services:
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.7.3}
+    restart: unless-stopped
+    ipc: host
+    stop_grace_period: 30s
+    networks:
+      - openllm-net
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    environment:
+      MODEL_NAME: ${MODEL_NAME:-Qwen/Qwen2.5-1.5B-Instruct}
+      MODEL_REVISION: ${MODEL_REVISION:-main}
+      VLLM_DTYPE: ${VLLM_DTYPE:-bfloat16}
+      VLLM_QUANTIZATION: ${VLLM_QUANTIZATION:-}
+      VLLM_MAX_MODEL_LEN: ${VLLM_MAX_MODEL_LEN:-4096}
+      VLLM_GPU_MEMORY_UTILIZATION: ${VLLM_GPU_MEMORY_UTILIZATION:-0.85}
+      VLLM_MAX_NUM_SEQS: ${VLLM_MAX_NUM_SEQS:-16}
+      VLLM_ENFORCE_EAGER: ${VLLM_ENFORCE_EAGER:-false}
+      HF_TOKEN: ${HF_TOKEN:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        set -- \
+          --model "$$MODEL_NAME" \
+          --host 0.0.0.0 \
+          --port 8000 \
+          --dtype "$$VLLM_DTYPE" \
+          --max-model-len "$$VLLM_MAX_MODEL_LEN" \
+          --gpu-memory-utilization "$$VLLM_GPU_MEMORY_UTILIZATION" \
+          --max-num-seqs "$$VLLM_MAX_NUM_SEQS"
+        if [ -n "$${MODEL_REVISION:-}" ]; then
+          set -- "$$@" --revision "$$MODEL_REVISION"
+        fi
+        if [ -n "$${VLLM_QUANTIZATION:-}" ]; then
+          set -- "$$@" --quantization "$$VLLM_QUANTIZATION"
+        fi
+        if [ "$${VLLM_ENFORCE_EAGER:-false}" = "true" ]; then
+          set -- "$$@" --enforce-eager
+        fi
+        exec python3 -m vllm.entrypoints.openai.api_server "$$@"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: openllm-api-gateway:0.1.0
+    restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 15s
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    networks:
+      - openllm-net
+    depends_on:
+      vllm:
+        condition: service_started
+    environment:
+      MODEL_NAME: ${MODEL_NAME:-Qwen/Qwen2.5-1.5B-Instruct}
+      MODEL_REVISION: ${MODEL_REVISION:-main}
+      VLLM_IMAGE: ${VLLM_IMAGE:-vllm/vllm-openai:v0.7.3}
+      VLLM_DTYPE: ${VLLM_DTYPE:-bfloat16}
+      VLLM_QUANTIZATION: ${VLLM_QUANTIZATION:-}
+      VLLM_MAX_MODEL_LEN: ${VLLM_MAX_MODEL_LEN:-4096}
+      VLLM_GPU_MEMORY_UTILIZATION: ${VLLM_GPU_MEMORY_UTILIZATION:-0.85}
+      VLLM_MAX_NUM_SEQS: ${VLLM_MAX_NUM_SEQS:-16}
+      VLLM_ENFORCE_EAGER: ${VLLM_ENFORCE_EAGER:-false}
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: 8080
+      VLLM_BASE_URL: ${COMPOSE_VLLM_BASE_URL:-http://vllm:8000}
+      GPU_DEVICE_NAME: ${GPU_DEVICE_NAME:-}
+      UPSTREAM_CONNECT_TIMEOUT_SECONDS: ${UPSTREAM_CONNECT_TIMEOUT_SECONDS:-5.0}
+      UPSTREAM_REQUEST_TIMEOUT_SECONDS: ${UPSTREAM_REQUEST_TIMEOUT_SECONDS:-60.0}
+      READINESS_TIMEOUT_SECONDS: ${READINESS_TIMEOUT_SECONDS:-3.0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      MAX_PROMPT_CHARS: ${MAX_PROMPT_CHARS:-8192}
+      DEFAULT_MAX_TOKENS: ${DEFAULT_MAX_TOKENS:-256}
+      MAX_GENERATION_TOKENS: ${MAX_GENERATION_TOKENS:-1024}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+networks:
+  openllm-net:
+    driver: bridge
+
+volumes:
+  hf_cache: {}
