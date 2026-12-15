@@ -262,3 +262,97 @@ async def test_generate_maps_upstream_errors_cleanly(
             await client.generate(params, request_id="req-5")
     finally:
         await client.aclose()
+
+
+@pytest.mark.unit
+async def test_open_stream_sends_include_usage_and_parses_sse_chunks(
+    test_settings: Settings,
+    mock_vllm_router: respx.MockRouter,
+) -> None:
+    sse_chunks = [
+        {"model": test_settings.model_name, "choices": [{"delta": {"role": "assistant"}}]},
+        {"model": test_settings.model_name, "choices": [{"delta": {"content": "Hello"}}]},
+        {
+            "model": test_settings.model_name,
+            "choices": [{"delta": {"content": " world"}, "finish_reason": "stop"}],
+        },
+        {
+            "model": test_settings.model_name,
+            "choices": [],
+            "usage": {"prompt_tokens": 9, "completion_tokens": 2, "total_tokens": 11},
+        },
+    ]
+    sse_body = "".join(f"data: {json.dumps(item)}\n\n" for item in sse_chunks) + "data: [DONE]\n\n"
+    route = mock_vllm_router.post("/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content=sse_body.encode("utf-8"),
+        )
+    )
+
+    params = InferenceGenerationParams(
+        prompt="Say hello",
+        max_tokens=32,
+        temperature=0.0,
+        top_p=1.0,
+    )
+    client = VLLMHttpClient(test_settings)
+    try:
+        stream = await client.open_stream(params, request_id="req-stream-1")
+        chunks = [chunk async for chunk in stream]
+    finally:
+        await client.aclose()
+
+    assert route.called
+    sent_payload = json.loads(route.calls[0].request.content.decode("utf-8"))
+    assert sent_payload["stream"] is True
+    assert sent_payload["stream_options"] == {"include_usage": True}
+
+    deltas = [c.delta for c in chunks if c.delta]
+    assert deltas == ["Hello", " world"]
+    assert any(c.finish_reason == "stop" for c in chunks)
+    usage_chunks = [c.usage for c in chunks if c.usage is not None]
+    assert len(usage_chunks) == 1
+    assert usage_chunks[0].prompt_tokens == 9
+    assert usage_chunks[0].completion_tokens == 2
+    assert usage_chunks[0].total_tokens == 11
+
+
+@pytest.mark.unit
+async def test_open_stream_raises_pre_stream_and_mid_stream_errors(
+    test_settings: Settings,
+    mock_vllm_router: respx.MockRouter,
+) -> None:
+    mock_vllm_router.post("/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(503, text="loading"),
+            httpx.ConnectError("down"),
+            httpx.ReadTimeout("timeout"),
+            httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                content=b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {broken-json\n\n',
+            ),
+        ]
+    )
+
+    params = InferenceGenerationParams(prompt="Test", max_tokens=16, temperature=0.0, top_p=1.0)
+    client = VLLMHttpClient(test_settings)
+    try:
+        with pytest.raises(ModelNotReadyError):
+            await client.open_stream(params, request_id="s-1")
+        with pytest.raises(UpstreamUnavailableError):
+            await client.open_stream(params, request_id="s-2")
+        with pytest.raises(UpstreamTimeoutError):
+            await client.open_stream(params, request_id="s-3")
+
+        stream = await client.open_stream(params, request_id="s-4")
+        collected: list[str] = []
+        with pytest.raises(UpstreamProtocolError):
+            async for chunk in stream:
+                if chunk.delta:
+                    collected.append(chunk.delta)
+        assert collected == ["ok"]
+    finally:
+        await client.aclose()

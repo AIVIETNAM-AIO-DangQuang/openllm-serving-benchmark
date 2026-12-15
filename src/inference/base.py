@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -99,8 +100,21 @@ class InferenceStreamChunk(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     delta: str = ""
+    model: str | None = None
     finish_reason: FinishReason | None = None
     usage: InferenceTokenUsage | None = None
+
+
+class InferenceStream(Protocol):
+    """Open upstream inference stream that guarantees socket closure on aclose()."""
+
+    def __aiter__(self) -> AsyncIterator[InferenceStreamChunk]:
+        """Yield incremental chunks until upstream completion."""
+        ...
+
+    async def aclose(self) -> None:
+        """Close the upstream stream immediately to cancel GPU generation."""
+        ...
 
 
 class UpstreamHealthState(BaseModel):
@@ -144,6 +158,14 @@ class InferenceClient(Protocol):
         request_id: str,
     ) -> InferenceGenerationResult:
         """Execute a single synchronous text generation request."""
+        ...
+
+    async def open_stream(
+        self,
+        params: InferenceGenerationParams,
+        request_id: str,
+    ) -> InferenceStream:
+        """Open a streaming generation request; raises pre-stream errors before returning."""
         ...
 
     async def aclose(self) -> None:

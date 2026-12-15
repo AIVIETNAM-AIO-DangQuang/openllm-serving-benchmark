@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import time
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 import httpx
@@ -12,6 +15,8 @@ from src.inference.base import (
     FinishReason,
     InferenceGenerationParams,
     InferenceGenerationResult,
+    InferenceStream,
+    InferenceStreamChunk,
     InferenceTokenUsage,
     ModelNotReadyError,
     ModelProfileData,
@@ -55,6 +60,138 @@ def _parse_usage(raw_usage: object) -> InferenceTokenUsage:
         completion_tokens=completion_tokens,
         total_tokens=total_tokens,
     )
+
+
+class VLLMResponseStream:
+    """Async iterator wrapping an open httpx SSE response from vLLM with guaranteed cleanup."""
+
+    def __init__(
+        self,
+        *,
+        stream_ctx: AbstractAsyncContextManager[httpx.Response],
+        response: httpx.Response,
+        request_id: str,
+        default_model: str,
+        overall_timeout_seconds: float,
+    ) -> None:
+        self._stream_ctx = stream_ctx
+        self._response = response
+        self._request_id = request_id
+        self._default_model = default_model
+        self._overall_timeout_seconds = overall_timeout_seconds
+        self._started_s = time.perf_counter()
+        self._closed = False
+        self._logger = get_logger("openllm.inference.vllm.stream")
+
+    def __aiter__(self) -> AsyncIterator[InferenceStreamChunk]:
+        return self._iterate()
+
+    async def _iterate(self) -> AsyncIterator[InferenceStreamChunk]:
+        try:
+            async for raw_line in self._response.aiter_lines():
+                if (time.perf_counter() - self._started_s) > self._overall_timeout_seconds:
+                    self._logger.warning(
+                        "vllm_stream_overall_timeout",
+                        request_id=self._request_id,
+                        timeout_seconds=self._overall_timeout_seconds,
+                    )
+                    raise UpstreamTimeoutError(
+                        "Inference backend timed out during streaming generation."
+                    )
+
+                line = raw_line.strip()
+                if not line or line.startswith(":"):
+                    continue
+                if not line.startswith("data:"):
+                    continue
+
+                data_str = line[5:].strip()
+                if not data_str:
+                    continue
+                if data_str == "[DONE]":
+                    return
+
+                try:
+                    payload: Any = json.loads(data_str)
+                except ValueError as exc:
+                    self._logger.error(
+                        "vllm_stream_invalid_json_chunk",
+                        request_id=self._request_id,
+                    )
+                    raise UpstreamProtocolError(
+                        "Inference backend emitted a malformed streaming chunk."
+                    ) from exc
+
+                if not isinstance(payload, dict):
+                    raise UpstreamProtocolError(
+                        "Inference backend emitted an unexpected streaming payload."
+                    )
+
+                if "error" in payload and payload["error"] is not None:
+                    self._logger.error(
+                        "vllm_stream_upstream_error_chunk",
+                        request_id=self._request_id,
+                    )
+                    raise UpstreamProtocolError(
+                        "Inference backend reported an error during streaming generation."
+                    )
+
+                raw_model = payload.get("model")
+                chunk_model = (
+                    raw_model
+                    if isinstance(raw_model, str) and raw_model.strip()
+                    else self._default_model
+                )
+
+                delta_text = ""
+                finish_reason: FinishReason | None = None
+                choices = payload.get("choices")
+                if isinstance(choices, list) and len(choices) > 0 and isinstance(choices[0], dict):
+                    first_choice = choices[0]
+                    delta_obj = first_choice.get("delta")
+                    if isinstance(delta_obj, dict) and isinstance(delta_obj.get("content"), str):
+                        delta_text = delta_obj["content"]
+                    if first_choice.get("finish_reason") is not None:
+                        finish_reason = _normalize_finish_reason(first_choice.get("finish_reason"))
+
+                usage: InferenceTokenUsage | None = None
+                if "usage" in payload and payload["usage"] is not None:
+                    usage = _parse_usage(payload["usage"])
+
+                if delta_text or finish_reason is not None or usage is not None:
+                    yield InferenceStreamChunk(
+                        delta=delta_text,
+                        model=chunk_model,
+                        finish_reason=finish_reason,
+                        usage=usage,
+                    )
+        except httpx.TimeoutException as exc:
+            self._logger.warning(
+                "vllm_stream_read_timeout",
+                request_id=self._request_id,
+                timeout_seconds=self._overall_timeout_seconds,
+            )
+            raise UpstreamTimeoutError(
+                "Inference backend timed out during streaming generation."
+            ) from exc
+        except httpx.HTTPError as exc:
+            self._logger.error(
+                "vllm_stream_transport_error",
+                request_id=self._request_id,
+                error_class=type(exc).__name__,
+            )
+            raise UpstreamUnavailableError(
+                "Connection to inference backend was interrupted during streaming."
+            ) from exc
+        finally:
+            await self.aclose()
+
+    async def aclose(self) -> None:
+        """Close the upstream httpx response stream idempotently."""
+        if self._closed:
+            return
+        self._closed = True
+        await self._stream_ctx.__aexit__(None, None, None)
 
 
 class VLLMHttpClient:
@@ -381,6 +518,64 @@ class VLLMHttpClient:
             finish_reason=finish_reason,
             usage=usage,
             latency_ms=latency_ms,
+        )
+
+    async def open_stream(
+        self,
+        params: InferenceGenerationParams,
+        request_id: str,
+    ) -> InferenceStream:
+        """Open a streaming chat-completion call to vLLM before flushing SSE headers."""
+        payload = self._build_chat_payload(params, stream=True)
+        headers = {"X-Request-ID": request_id, "Accept": "text/event-stream"}
+        stream_ctx = self._client.stream(
+            "POST",
+            "/v1/chat/completions",
+            json=payload,
+            headers=headers,
+            timeout=self._request_timeout(),
+        )
+
+        try:
+            response = await stream_ctx.__aenter__()
+        except httpx.TimeoutException as exc:
+            self._logger.warning(
+                "vllm_stream_open_timeout",
+                request_id=request_id,
+                timeout_seconds=self._settings.upstream_request_timeout_seconds,
+            )
+            raise UpstreamTimeoutError() from exc
+        except httpx.HTTPError as exc:
+            self._logger.error(
+                "vllm_stream_open_connection_error",
+                request_id=request_id,
+                error_class=type(exc).__name__,
+            )
+            raise UpstreamUnavailableError() from exc
+
+        if response.status_code != 200:
+            status_code = response.status_code
+            await stream_ctx.__aexit__(None, None, None)
+            if status_code == 503:
+                self._logger.warning(
+                    "vllm_stream_not_ready",
+                    request_id=request_id,
+                    status_code=503,
+                )
+                raise ModelNotReadyError()
+            self._logger.error(
+                "vllm_stream_open_upstream_error",
+                request_id=request_id,
+                status_code=status_code,
+            )
+            raise UpstreamProtocolError()
+
+        return VLLMResponseStream(
+            stream_ctx=stream_ctx,
+            response=response,
+            request_id=request_id,
+            default_model=self._settings.model_name,
+            overall_timeout_seconds=self._settings.upstream_request_timeout_seconds,
         )
 
     async def aclose(self) -> None:
