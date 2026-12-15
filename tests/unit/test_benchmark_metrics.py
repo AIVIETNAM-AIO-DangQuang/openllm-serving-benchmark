@@ -306,6 +306,19 @@ def test_hardware_metadata_probe_and_override_merge(
     )
     merged_auto = merge_hardware_metadata(local_hw, profile, None)
     assert merged_auto.metadata_source == "auto_local"
+    assert merged_auto.gpu_name == "NVIDIA GeForce RTX 3060 Laptop GPU"
+
+    # Local nvidia-smi takes precedence over a stale API label
+    profile_with_label = profile.model_copy(update={"gpu_device": "Stale Label GPU"})
+    merged_prefer_local = merge_hardware_metadata(local_hw, profile_with_label, None)
+    assert merged_prefer_local.gpu_name == "NVIDIA GeForce RTX 3060 Laptop GPU"
+    assert merged_prefer_local.metadata_source == "api_and_local"
+
+    # Remote non-GPU client falls back to API label when nvidia-smi finds no GPU
+    no_gpu_hw = local_hw.model_copy(update={"gpu_name": None, "gpu_vram_mib": None})
+    merged_remote_fallback = merge_hardware_metadata(no_gpu_hw, profile_with_label, None)
+    assert merged_remote_fallback.gpu_name == "Stale Label GPU"
+    assert merged_remote_fallback.metadata_source == "api_and_local"
 
     override = HardwareMetadata(
         gpu_name="Remote A10G",

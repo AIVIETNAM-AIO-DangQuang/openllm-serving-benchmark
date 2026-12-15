@@ -72,16 +72,18 @@ def merge_hardware_metadata(
     model_profile: ModelProfileResponse,
     override: HardwareMetadata | None,
 ) -> HardwareMetadata:
-    """Resolve final HardwareMetadata preferring config override, then API + local probe."""
+    """Resolve HardwareMetadata preferring override, then live local nvidia-smi, then API label."""
     if override is not None:
         return override.model_copy(update={"metadata_source": "config_override"})
 
-    gpu_name = model_profile.gpu_device or local_hw.gpu_name
+    gpu_name = local_hw.gpu_name or model_profile.gpu_device
     source: MetadataSource
-    if model_profile.gpu_device and local_hw.gpu_name:
+    if local_hw.gpu_name and model_profile.gpu_device:
         source = "api_and_local"
-    elif gpu_name is not None:
-        source = "api_and_local" if model_profile.gpu_device else "auto_local"
+    elif local_hw.gpu_name is not None:
+        source = "auto_local"
+    elif model_profile.gpu_device is not None:
+        source = "api_and_local"
     else:
         source = "partial"
 

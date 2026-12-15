@@ -51,6 +51,15 @@ docker compose --env-file .env up -d --build
 docker compose --env-file .env --profile monitoring up -d --build
 ```
 
+**Adjusting `.env` for other NVIDIA GPUs** (defaults are safe for 6 GB Ampere+ GPUs):
+
+| Your NVIDIA GPU | Compute Capability | Recommended `.env` Adjustments |
+|-----------------|--------------------|--------------------------------|
+| **Turing** (T4, RTX 2060–2080 Ti) | `SM 7.5` | Set `VLLM_DTYPE=float16` (Turing does not support native `bfloat16`). |
+| **Ampere / Ada 6–8 GB** (RTX 3060/4060) | `SM 8.6 / 8.9` | Works out of the box with `.env.example` defaults (`bfloat16`, `4096` ctx). If laptop desktop VRAM is tight, set `VLLM_GPU_MEMORY_UTILIZATION=0.75` and `VLLM_ENFORCE_EAGER=true`. |
+| **Ampere / Ada / Hopper 16–24 GB+** (L4, A10G, RTX 3090/4090, A100, H100) | `SM >= 8.0` | Works out of the box; optionally increase `VLLM_MAX_MODEL_LEN=8192`, `VLLM_MAX_NUM_SEQS=32`, or switch `MODEL_NAME` to a larger model (e.g., `Qwen/Qwen2.5-7B-Instruct`). |
+| **Pascal / older (`SM < 7.5`) or CPU / Mac** | — | Not supported by official vLLM (see Step 5 below to run all `102` automated tests without a GPU). |
+
 ### 2. Verify Health, Readiness & Model Profile
 ```bash
 curl -i http://localhost:8080/health
@@ -72,6 +81,8 @@ curl -N -X POST http://localhost:8080/v1/generate/stream \
 ```
 
 ### 4. Run Reproducible Concurrent Benchmarks & Generate Comparison Reports
+The versioned `benchmarks/configs/rtx3060_c*.yaml` files provide 6 GB-safe baseline scenarios that work on any supported NVIDIA GPU (hardware specs are auto-detected via `nvidia-smi`). Copy and customize them if you want higher concurrency or longer contexts on larger GPUs.
+
 ```bash
 python -m venv .venv
 # Linux/macOS: source .venv/bin/activate

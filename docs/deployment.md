@@ -30,12 +30,12 @@ cp .env.example .env
 
 Key defaults validated for **RTX 3060 Laptop 6 GB**:
 - `MODEL_NAME=Qwen/Qwen2.5-1.5B-Instruct`
-- `VLLM_DTYPE=bfloat16`
+- `VLLM_DTYPE=bfloat16` *(change to `float16` on Turing SM 7.5 GPUs such as T4 / RTX 20xx)*
 - `VLLM_MAX_MODEL_LEN=4096`
 - `VLLM_GPU_MEMORY_UTILIZATION=0.85`
 - `VLLM_MAX_NUM_SEQS=16`
 - `GATEWAY_PORT=8080`
-- `GPU_DEVICE_NAME=NVIDIA GeForce RTX 3060 Laptop GPU`
+- `GPU_DEVICE_NAME=` *(optional display label for `GET /model`; leave empty for automatic `nvidia-smi` detection in benchmarks)*
 - `HF_TOKEN=` *(optional; required only for gated HuggingFace models, passed solely to `vllm`)*
 
 ---
