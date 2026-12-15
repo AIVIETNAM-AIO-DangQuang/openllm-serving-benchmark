@@ -99,6 +99,22 @@ pytest -v
 
 ---
 
+## Verified Benchmark Results (RTX 3060 Laptop 6 GB)
+
+Full reproducible report: [benchmarks/reports/rtx3060-concurrency-sweep.md](benchmarks/reports/rtx3060-concurrency-sweep.md) | [CSV](benchmarks/reports/rtx3060-concurrency-sweep.csv)  
+Model: `Qwen/Qwen2.5-1.5B-Instruct` (`bfloat16`, `max_model_len=4096`, `gpu_memory_utilization=0.85`, `max_tokens=128`, `temperature=0.0`, SSE streaming, closed-loop):
+
+| Concurrency (`C`) | `N_ok / N` | TTFT P50 / P95 (ms) | E2E P50 / P95 (ms) | ITL P50 (ms/tok) | Output TPS | Aggregate TPS | Successful RPS | Error % |
+|-------------------|------------|---------------------|--------------------|------------------|------------|---------------|----------------|---------|
+| `1` | `20/20` | `29.01 / 31.08` | `1562.77 / 1622.19` | `12.11` | `81.02` | `116.09` | `0.750` | `0.00%` |
+| `2` | `24/24` | `29.45 / 47.07` | `1711.29 / 1757.28` | `13.25` | `142.37` | `204.00` | `1.318` | `0.00%` |
+| `4` | `32/32` | `34.69 / 396.69` | `1778.93 / 1910.21` | `13.71` | `261.09` | `374.11` | `2.417` | `0.00%` |
+| `8` | `40/40` | `57.44 / 1169.36` | `1896.59 / 2806.65` | `14.57` | `417.08` | `597.16` | `3.852` | `0.00%` |
+
+**Key Engineering Takeaway**: Continuous batching scales aggregate output throughput **5.15x** (`81.02 -> 417.08 tokens/s`) from `C = 1` to `C = 8` with only a ~20% ITL increase (`12.11 -> 14.57 ms/tok`) and `0%` errors, while TTFT P95 reveals the exact onset of prefill queueing pressure at `C = 4..8`.
+
+---
+
 ## Documentation Index
 
 - [docs/deployment.md](docs/deployment.md) — Detailed setup, Compose operations, graceful shutdown, and troubleshooting.
