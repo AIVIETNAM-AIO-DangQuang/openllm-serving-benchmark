@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from io import StringIO
 
+import httpx
 import pytest
 import respx
+from fastapi import FastAPI
 
 from src.config.settings import Settings
+from src.gateway.app import create_app
 from src.monitoring.logging import clear_request_context, configure_logging
 
 
@@ -58,3 +61,19 @@ def mock_vllm_router(test_settings: Settings) -> Generator[respx.MockRouter, Non
     """Provide an isolated respx mock router bound to the test vLLM base URL."""
     with respx.mock(base_url=test_settings.vllm_base_url, assert_all_called=False) as router:
         yield router
+
+
+@pytest.fixture
+async def gateway_app(test_settings: Settings) -> AsyncGenerator[FastAPI, None]:
+    """Create a FastAPI Gateway app with active lifespan context."""
+    app = create_app(settings=test_settings)
+    async with app.router.lifespan_context(app):
+        yield app
+
+
+@pytest.fixture
+async def async_client(gateway_app: FastAPI) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide an AsyncClient wired directly to the FastAPI Gateway ASGI app."""
+    transport = httpx.ASGITransport(app=gateway_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://gateway.test") as client:
+        yield client
