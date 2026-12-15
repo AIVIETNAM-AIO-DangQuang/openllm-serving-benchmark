@@ -82,6 +82,43 @@ def test_docker_compose_defines_core_serving_topology_and_guardrails() -> None:
 
 
 @pytest.mark.unit
+def test_monitoring_profile_configures_prometheus_and_optional_grafana() -> None:
+    import json
+
+    compose_data: dict[str, Any] = yaml.safe_load(
+        (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    )
+    services = compose_data["services"]
+
+    prom = services["prometheus"]
+    assert prom["image"] == "prom/prometheus:v2.55.1"
+    assert "monitoring" in prom["profiles"]
+    assert "openllm-net" in prom["networks"]
+
+    graf = services["grafana"]
+    assert graf["image"] == "grafana/grafana:11.3.1"
+    assert "monitoring" in graf["profiles"]
+    assert "openllm-net" in graf["networks"]
+
+    prom_cfg: dict[str, Any] = yaml.safe_load(
+        (REPO_ROOT / "deploy/monitoring/prometheus.yml").read_text(encoding="utf-8")
+    )
+    targets = [
+        target
+        for job in prom_cfg["scrape_configs"]
+        for static in job["static_configs"]
+        for target in static["targets"]
+    ]
+    assert "api-gateway:8080" in targets
+    assert "vllm:8000" in targets
+
+    dashboard_path = REPO_ROOT / "deploy/monitoring/grafana/dashboards/openllm-overview.json"
+    dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+    assert dashboard["title"] == "OpenLLM Serving & Benchmark Overview"
+    assert len(dashboard["panels"]) >= 6
+
+
+@pytest.mark.unit
 def test_docker_files_contain_no_hardcoded_secrets() -> None:
     secret_pattern = re.compile(r"(hf_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9]{10,})")
     for filename in ("Dockerfile", "docker-compose.yml"):

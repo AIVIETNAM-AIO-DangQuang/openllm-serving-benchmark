@@ -28,6 +28,7 @@ from src.inference.base import (
 )
 from src.inference.vllm_client import VLLMHttpClient
 from src.monitoring.logging import configure_logging, get_logger
+from src.monitoring.metrics import GatewayMetrics
 
 
 def build_error_response(
@@ -92,6 +93,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = app_settings
+    app.state.metrics = GatewayMetrics()
     if inference_client is not None:
         app.state.inference_client = inference_client
 

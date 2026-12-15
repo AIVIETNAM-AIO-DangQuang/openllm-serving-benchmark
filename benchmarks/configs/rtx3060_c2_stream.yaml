@@ -1,0 +1,19 @@
+scenario_name: rtx3060-c2-stream
+target_base_url: http://127.0.0.1:8080
+workload_mode: closed_loop
+concurrency: 2
+warmup_requests: 4
+total_requests: 24
+stream: true
+request_timeout_seconds: 60.0
+output_dir: benchmarks/results
+generation_params:
+  max_tokens: 128
+  temperature: 0.0
+  top_p: 1.0
+prompts:
+  - "Explain how continuous batching improves LLM serving throughput in 3 concise bullet points."
+  - "Compare PagedAttention with static KV cache allocation for GPU memory efficiency."
+  - "Summarize the difference between Time To First Token (TTFT) and Inter-Token Latency (ITL)."
+  - "List four failure modes in a production LLM API gateway and how to mitigate each."
+hardware_override: null
